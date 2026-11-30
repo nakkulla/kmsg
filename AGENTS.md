@@ -63,6 +63,7 @@ Chat Window (title = chat name):
 - Keyboard input uses `CGEvent` for Korean text (Unicode support)
 - Search methods support `limit` for early termination - use to avoid full UI traversal
 - All classes interacting with accessibility APIs should be `Sendable`
+- 배포: main 착지 뒤 Worker가 `repo-ops/script/deploy`로 착지 SHA를 릴리스 빌드해 메인 체크아웃의 `.build/release/kmsg`(Hermes MCP·Cortex 아침 요약이 실행하는 자리)를 교체하고 바이트·`--version`을 되읽는다. 그 자리를 손으로 다시 빌드하지 않는다.
 - For version bumps, release tags, or release automation changes, follow `VERSIONING.md`
 
 ## Commit Convention

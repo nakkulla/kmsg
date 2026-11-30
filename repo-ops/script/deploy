@@ -1,0 +1,121 @@
+#!/bin/sh
+# Builds the release binary at the landed SHA and installs it where consumers
+# (Hermes MCP, Cortex morning digest) run it: <main checkout>/.build/release/kmsg.
+# Every step is blocking; classification follows the repo-onboarding skill's
+# references/repo-ops-steps.md.
+#
+# | step                      | class    |
+# | env / cwd / HEAD / clean  | blocking |
+# | swift build -c release    | blocking |
+# | built --version check     | blocking |
+# | install (temp + rename)   | blocking |
+# | readback: bytes + version | blocking |
+set -eu
+
+fail() {
+    printf 'repo-ops deploy: %s\n' "$*" >&2
+    exit 1
+}
+
+exec </dev/null
+
+: "${REPO_OPS_TARGET_SHA:?REPO_OPS_TARGET_SHA is required}"
+: "${REPO_OPS_TARGET_BASE:?REPO_OPS_TARGET_BASE is required}"
+: "${REPO_OPS_REPO_ROOT:?REPO_OPS_REPO_ROOT is required}"
+
+case "$REPO_OPS_TARGET_SHA" in
+    *[!0-9a-f]*|'') fail "REPO_OPS_TARGET_SHA must be a lowercase hex SHA" ;;
+esac
+[ "${#REPO_OPS_TARGET_SHA}" -eq 40 ] || fail "REPO_OPS_TARGET_SHA must be 40 hex characters"
+
+repo_root="$(cd "$REPO_OPS_REPO_ROOT" && pwd -P)" || fail "REPO_OPS_REPO_ROOT is unavailable"
+cwd="$(pwd -P)"
+[ "$cwd" = "$repo_root" ] || fail "cwd must equal REPO_OPS_REPO_ROOT"
+
+common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)" ||
+    fail "cannot resolve the main repository directory"
+main_root="$(cd "$(dirname "$common_dir")" && pwd -P)" || fail "main checkout is unavailable"
+
+# Re-exec under a Python-owned flock that every child inherits, so two deploys
+# never overlap (macOS has no flock(1)). The lockfile path is one literal because
+# the contract's activation gate searches this script's bytes for
+# `.worktrees/.repo-ops-deploy.lock`.
+if [ "${REPO_OPS_DEPLOY_LOCKED:-}" != "1" ]; then
+    lock_file="$main_root/.worktrees/.repo-ops-deploy.lock"
+    exec python3 -c '
+import fcntl
+import os
+import sys
+
+script = sys.argv[1]
+lock_file = sys.argv[2]
+os.makedirs(os.path.dirname(lock_file), exist_ok=True)
+fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.set_inheritable(fd, True)
+env = dict(os.environ)
+env["REPO_OPS_DEPLOY_LOCKED"] = "1"
+os.execve(script, [script, *sys.argv[3:]], env)
+' "$0" "$lock_file" "$@"
+fi
+
+read_head() {
+    git -C "$repo_root" rev-parse --verify 'HEAD^{commit}'
+}
+
+tracked_clean() {
+    tracked_status="$(git -C "$repo_root" status --porcelain=v1 --untracked-files=no)" || return 1
+    [ -z "$tracked_status" ]
+}
+
+start_head="$(read_head)" || fail "start HEAD is unreadable"
+[ "$start_head" = "$REPO_OPS_TARGET_SHA" ] || fail "start HEAD differs from REPO_OPS_TARGET_SHA"
+tracked_clean || fail "tracked worktree is dirty before build"
+
+# The Worker runs with a minimal PATH; Xcode's swift lives in /usr/bin.
+swift_bin="$(command -v swift || true)"
+if [ -z "$swift_bin" ] && [ -x /usr/bin/swift ]; then
+    swift_bin=/usr/bin/swift
+fi
+[ -n "$swift_bin" ] || fail "swift is not available"
+
+expected_version="$(tr -d '[:space:]' < "$repo_root/VERSION")" || fail "VERSION is unreadable"
+[ -n "$expected_version" ] || fail "VERSION is empty"
+
+"$swift_bin" build -c release --package-path "$repo_root" >&2 || fail "swift build -c release failed"
+bin_path="$("$swift_bin" build -c release --package-path "$repo_root" --show-bin-path)" ||
+    fail "cannot resolve the release bin path"
+built="$bin_path/kmsg"
+[ -x "$built" ] || fail "built binary is missing at $built"
+
+# Check the build before it replaces anything, so a failed check leaves the
+# consumers on the previous binary.
+built_version="$("$built" --version)" || fail "built kmsg --version failed"
+[ "$built_version" = "$expected_version" ] ||
+    fail "built version $built_version differs from VERSION $expected_version"
+
+# Replace through a temp file and rename so a running `kmsg mcp-server` never
+# sees a half-written file.
+dest_dir="$main_root/.build/release"
+installed="$dest_dir/kmsg"
+if [ "$repo_root" != "$main_root" ]; then
+    mkdir -p "$dest_dir" || fail "cannot create $dest_dir"
+    tmp="$(mktemp "$dest_dir/.kmsg.deploy.XXXXXX")" || fail "cannot create a temp file in $dest_dir"
+    if ! cp "$built" "$tmp" || ! chmod 755 "$tmp" || ! mv -f "$tmp" "$installed"; then
+        rm -f "$tmp"
+        fail "install to $installed failed"
+    fi
+fi
+
+cmp -s "$built" "$installed" || fail "readback: installed binary differs from the built binary"
+installed_version="$("$installed" --version)" || fail "readback: installed kmsg --version failed"
+[ "$installed_version" = "$expected_version" ] ||
+    fail "readback: installed version $installed_version differs from VERSION $expected_version"
+
+end_head="$(read_head)" || fail "end HEAD is unreadable"
+[ "$end_head" = "$REPO_OPS_TARGET_SHA" ] || fail "end HEAD differs from REPO_OPS_TARGET_SHA"
+tracked_clean || fail "tracked worktree is dirty after deploy"
+
+printf 'repo-ops deploy ok: base=%s target=%s installed=%s version=%s\n' \
+    "$REPO_OPS_TARGET_BASE" "$REPO_OPS_TARGET_SHA" "$installed" "$installed_version"
+exit 0
