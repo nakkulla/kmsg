@@ -167,7 +167,7 @@ struct ReadCommand: ParsableCommand {
         )
         let kakao = backgroundSafe
             ? try KakaoTalkApp(autoLaunch: false)
-            : try AuthBootstrap.requireAuthenticated(traceAX: traceAX)
+            : try AuthBootstrap.requireAuthenticated(traceAX: traceAX, activateOnLaunch: layout != .offscreen)
         // With no KakaoTalk window left, recovery brings the app forward; give the front back.
         defer {
             if frontmostKeeper.handFrontBack(from: kakao) {

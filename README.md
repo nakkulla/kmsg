@@ -99,6 +99,7 @@ kmsg update
 ```bash
 kmsg status
 kmsg chats
+kmsg chats --layout offscreen --json
 kmsg read "채팅방 이름" --limit 20
 kmsg read "채팅방 이름" --since 24h
 kmsg send "채팅방 이름" "안녕하세요" --dry-run
@@ -108,9 +109,9 @@ kmsg send "채팅방 이름" "안녕하세요" --dry-run
 `null`)를 함께 줍니다. `kmsg read --since`는 개수 대신 시각을 기준으로, 그
 시각 이후의 메시지를 예전 기록까지 불러와 모두 읽습니다. 시각은 ISO 8601
 (`2026-11-18T07:00:00+09:00`)이나 상대값(`90m`, `24h`, `2d`)으로 줍니다.
-`--layout offscreen`을 붙이면 읽는 동안 카카오톡 창을 화면 밖으로 옮기고
-카카오톡을 앞으로 가져오지 않아 작업을 가리지 않습니다. `kmsg send`에도 같은
-옵션을 쓸 수 있습니다.
+`kmsg chats --layout offscreen`은 목록 창을 화면 밖으로 옮겼다가 읽기가 끝나면
+원래 위치로 돌려놓습니다. `kmsg read --layout offscreen`도 읽는 동안 카카오톡을
+앞으로 가져오지 않습니다. `kmsg send`에도 같은 옵션을 쓸 수 있습니다.
 
 `kmsg status`는 손쉬운 사용 권한을 요청하고, 필요하면 KakaoTalk을 실행한
 뒤 로그인 상태를 확인합니다. 마지막 명령은 dry run이므로 실제 메시지를
@@ -182,6 +183,10 @@ Apple의 macOS 손쉬운 사용 API를 통해 화면에 표시되는 KakaoTalk
 네. 네이티브 `kmsg mcp-server` 명령은 MCP 호환 클라이언트와 AI
 에이전트에 채팅 목록(`kmsg_chats`, 안 읽음 수 포함), 읽기, 텍스트 전송,
 이미지 전송 도구를 stdio로 제공합니다.
+
+`kmsg_chats`는 `layout: "offscreen"`을 받으며, 생략하면 `KMSG_DEFAULT_LAYOUT`의
+`preserve` 또는 `offscreen`을 따릅니다. `kmsg_read`에서 `since`를 쓰면 한 번에
+최대 20,000건과 3,600초를 요청할 수 있습니다. 기본값은 2,000건과 180초입니다.
 
 ### kmsg는 어떻게 설치하나요?
 

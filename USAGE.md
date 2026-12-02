@@ -186,6 +186,7 @@ kmsg chats [options]
 | `--trace-ax` | Print AX traversal and retry details. |
 | `--json` | Return one structured JSON document. |
 | `-k`, `--keep-window` | Keep a chat-list window that the command opened. |
+| `--layout MODE` | Default `preserve` keeps the list window in place. `offscreen` moves it out of view while reading and restores its position afterward. |
 
 Each result includes a local synthetic `chat_id`. The registry is refreshed by
 running `kmsg chats` and stored at `~/.kmsg/chat-registry.json`.
@@ -461,7 +462,7 @@ The server exposes:
 
 | Tool | Purpose |
 |---|---|
-| `kmsg_chats` | List chats (read-only) with `title`, `chat_id`, `last_message`, `unread_count`, and `unread_count_capped`; optional `limit` (`1..200`, default `20`), `keep_window`, and `trace_ax`. |
+| `kmsg_chats` | List chats (read-only) with `title`, `chat_id`, `last_message`, `unread_count`, and `unread_count_capped`. Options include `limit` (`1..200`, default `20`), `keep_window`, `trace_ax`, and `layout` (`preserve` or `offscreen`). |
 | `kmsg_read` | Read by `chat` or `chat_id`, with limit, `since`, `timeout_sec`, layout, recovery, background-safe, window, and trace controls. |
 | `kmsg_send` | Send a text message by chat name. |
 | `kmsg_send_image` | Send a local image by chat name. |
@@ -472,8 +473,8 @@ the read itself gets `--timeout-sec 6` (`13` with deep recovery) so it returns w
 it read before that.
 A process that runs over its time limit gets a stop signal and up to 2 seconds to
 put a moved window back and close the chat window it opened, before it is killed.
-With `since`, `limit` is a safety cap clamped to `1..2000` (default `2000`), and
-`timeout_sec` (default `180`, range `10..600`) sets the process time limit. The
+With `since`, `limit` is a safety cap clamped to `1..20000` (default `2000`), and
+`timeout_sec` (default `180`, range `10..3600`) sets the process time limit. The
 result `meta` then also carries `since`, `oldest_reached`, `truncated`,
 `pages_loaded`, and `stop_reason`. In both modes `meta.newest_reached` carries the
 read's `newest_reached` (`null` when it was not checked).
@@ -652,7 +653,7 @@ JSON payloads are written to `stdout`. `--trace-ax` diagnostics remain on
 | `KMSG_DEFAULT_BACKGROUND_SAFE` | `false` | Default `background_safe` value for `kmsg_read`. |
 | `KMSG_TRACE_DEFAULT` | `false` | Default `trace_ax` value for MCP tools. |
 | `KMSG_DEFAULT_READ_LAYOUT` | `preserve` | Default MCP read layout: `preserve`, `left`, `right`, `split-left`, `split-right`, or `offscreen`. |
-| `KMSG_DEFAULT_LAYOUT` | `preserve` | Same as `KMSG_DEFAULT_READ_LAYOUT`, used when that one is unset or invalid. Invalid values are ignored. MCP `kmsg_send` takes its layout from this variable alone. |
+| `KMSG_DEFAULT_LAYOUT` | `preserve` | Default layout for MCP `kmsg_chats` (`preserve` or `offscreen`) and `kmsg_send`. Also used for `kmsg_read` when `KMSG_DEFAULT_READ_LAYOUT` is unset or invalid. |
 | `KMSG_MCP_STARTUP_STATUS_CHECK` | `false` | When `true`, MCP initialization also runs `kmsg status`; otherwise it checks only the binary version. |
 | `KMSG_MCP_VERSION` | build version | Overrides MCP server version metadata. |
 

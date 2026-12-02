@@ -71,10 +71,12 @@ private struct PostLoginAcknowledgement {
 final class KakaoTalkAuthenticator {
     private let kakao: KakaoTalkApp
     private let runner: AXActionRunner
+    private let activateOnRecovery: Bool
 
-    init(kakao: KakaoTalkApp, runner: AXActionRunner) {
+    init(kakao: KakaoTalkApp, runner: AXActionRunner, activateOnRecovery: Bool = true) {
         self.kakao = kakao
         self.runner = runner
+        self.activateOnRecovery = activateOnRecovery
     }
 
     func ensureAuthenticated(
@@ -85,7 +87,7 @@ final class KakaoTalkAuthenticator {
         // but left the app running in the background). Activation alone won't reopen it, so
         // an already-authenticated session would be misread as logged-out and fall through to
         // a failing blind keyboard login. Reopen the window once before evaluating auth state.
-        _ = kakao.ensureWindowReopened(timeout: 3.0, trace: { [self] message in
+        _ = kakao.ensureWindowReopened(timeout: 3.0, activate: activateOnRecovery, trace: { [self] message in
             runner.log("auth: \(message)")
         })
 
@@ -135,6 +137,8 @@ final class KakaoTalkAuthenticator {
         runner.log("auth: using login window title='\(form.window.title ?? "")'")
         print("Attempting KakaoTalk login...")
 
+        guard activateForAuthentication() else { throw AuthenticationError.loginFailed }
+
         guard runner.focusWithVerification(form.usernameField, label: "auth username field", attempts: 2) else {
             throw AuthenticationError.missingUsernameField
         }
@@ -157,7 +161,6 @@ final class KakaoTalkAuthenticator {
             throw AuthenticationError.missingPasswordField
         }
 
-        kakao.activate()
         if let submitButton = resolveSubmitButton(in: form.window, near: form.passwordField),
            runner.clickWithRetry(submitButton, label: "auth login button", attempts: 2)
         {
@@ -207,7 +210,7 @@ final class KakaoTalkAuthenticator {
     private func performBlindLogin(with credentials: DecryptedCredentials) throws {
         runner.log("auth: login form not found; falling back to keyboard-only login")
         print("Attempting KakaoTalk login with keyboard fallback...")
-        kakao.activate()
+        guard activateForAuthentication() else { throw AuthenticationError.loginFailed }
         Thread.sleep(forTimeInterval: 0.25)
 
         runner.pressCommandA()
@@ -263,7 +266,7 @@ final class KakaoTalkAuthenticator {
             return true
         }
 
-        if let usableWindow = kakao.ensureMainWindow(timeout: 0.6, mode: .fast, trace: { [self] message in
+        if let usableWindow = kakao.ensureMainWindow(timeout: 0.6, mode: .fast, activateOnRecovery: activateOnRecovery, trace: { [self] message in
             self.runner.log("auth: \(message)")
         }) {
             let title = usableWindow.title ?? ""
@@ -275,6 +278,13 @@ final class KakaoTalkAuthenticator {
         }
 
         return false
+    }
+
+    private func activateForAuthentication() -> Bool {
+        kakao.activate()
+        return runner.waitUntil(label: "auth foreground", timeout: 1.0, pollInterval: 0.05) {
+            kakao.applicationElement.attributeOptional(kAXFrontmostAttribute) == true
+        }
     }
 
     private func dismissPostLoginAcknowledgementIfPresent() -> Bool {
@@ -636,7 +646,7 @@ final class KakaoTalkAuthenticator {
         print("KakaoTalk is locked. Unlocking...")
 
         let passcode = try resolveLockPasscode(from: store)
-        kakao.activate()
+        guard activateForAuthentication() else { throw AuthenticationError.lockScreenUnlockFailed }
 
         guard lock.passwordField.isFocused ||
             runner.focusWithVerification(lock.passwordField, label: "auth lock password field", attempts: 2)

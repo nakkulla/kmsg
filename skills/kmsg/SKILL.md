@@ -61,7 +61,10 @@ Each entry carries `unread_count` (the chat list's unread badge, `null` when
 there is none; `unread_count_capped: true` for badges like `999+`). Use it to
 pick which chats need reading; it is read before any chat is opened. Through
 the MCP server (`kmsg mcp-server`), the read-only `kmsg_chats` tool returns the
-same entries.
+same entries. Use `kmsg chats --json --layout offscreen` or set `layout` to
+`offscreen` in `kmsg_chats` to move the list window out of the way while reading.
+The CLI defaults to `preserve`. The MCP tool reads `KMSG_DEFAULT_LAYOUT` when
+`layout` is omitted and falls back to `preserve`.
 
 Match an exact chat title when possible. If there is one clear match, reuse its
 `chat_id` for reading and text sending. If multiple entries could match, show
@@ -98,7 +101,9 @@ is missing. `stop_reason` only says why the read stopped (`deadline`,
 `page_cap`, `newest_unreached`, ...); judge missing newest messages separately
 from `newest_reached`: when it is not `true`, say the newest messages may be
 missing, whatever `stop_reason` is. Long ranges can take minutes; raise
-`--timeout-sec` if needed. Add `--layout offscreen` so the KakaoTalk windows stay off screen and
+`--timeout-sec` if needed. For MCP `kmsg_read` with `since`, `limit` defaults to
+2,000 and accepts up to 20,000. `timeout_sec` defaults to 180 and accepts up to
+3,600. Add `--layout offscreen` so the KakaoTalk windows stay off screen and
 KakaoTalk stays in the background instead of covering the user's work;
 `kmsg send` takes the same option.
 

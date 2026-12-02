@@ -188,12 +188,13 @@ private final class KmsgSubprocessRunner {
 }
 
 private final class KmsgMCPServer {
-    private static let sinceLimitMax = 2_000
+    private static let sinceLimitDefault = 2_000
+    private static let sinceLimitMax = 20_000
     private static let chatsLimitDefault = 20
     private static let chatsLimitMax = 200
     private static let chatsTimeoutSec = 20.0
     private static let sinceTimeoutDefault = 180.0
-    private static let sinceTimeoutMax = 600.0
+    private static let sinceTimeoutMax = 3_600.0
 
     /// A recent read returns what it has 2 s before the parent stops it (8 s, or 15 s with
     /// deep recovery), leaving time to close the window and print JSON.
@@ -207,6 +208,7 @@ private final class KmsgMCPServer {
     private let backgroundSafeDefault: Bool
     private let traceDefault: Bool
     private let readLayoutDefault: String
+    private let chatsLayoutDefault: ChatsCommand.Layout
     private let sendLayoutDefault: String
     private let serverVersion: String
     private var initialized = false
@@ -222,6 +224,7 @@ private final class KmsgMCPServer {
         readLayoutDefault = Self.validReadLayout(env["KMSG_DEFAULT_READ_LAYOUT"])
             ?? Self.validReadLayout(env["KMSG_DEFAULT_LAYOUT"])
             ?? "preserve"
+        chatsLayoutDefault = env["KMSG_DEFAULT_LAYOUT"].flatMap(Self.validChatsLayout) ?? .preserve
         // kmsg_send takes no layout argument; KMSG_DEFAULT_LAYOUT alone decides it.
         sendLayoutDefault = Self.validReadLayout(env["KMSG_DEFAULT_LAYOUT"]) ?? "preserve"
         serverVersion = env["KMSG_MCP_VERSION"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -335,8 +338,8 @@ private final class KmsgMCPServer {
                         "limit": [
                             "type": "integer",
                             "minimum": 1,
-                            "maximum": 2000,
-                            "description": "Maximum messages. Without since: 1..100, default 20. With since: safety cap 1..2000, default 2000.",
+                            "maximum": Self.sinceLimitMax,
+                            "description": "Maximum messages. Without since: 1..100, default 20. With since: safety cap 1..\(Self.sinceLimitMax), default \(Self.sinceLimitDefault).",
                         ],
                         "since": [
                             "type": "string",
@@ -345,8 +348,8 @@ private final class KmsgMCPServer {
                         "timeout_sec": [
                             "type": "integer",
                             "minimum": 10,
-                            "maximum": 600,
-                            "default": 180,
+                            "maximum": Int(Self.sinceTimeoutMax),
+                            "default": Int(Self.sinceTimeoutDefault),
                             "description": "Only with since: time budget in seconds for the read process.",
                         ],
                         "deep_recovery": [
@@ -401,6 +404,12 @@ private final class KmsgMCPServer {
                             "type": "boolean",
                             "default": traceDefault,
                             "description": "Include AX tracing logs",
+                        ],
+                        "layout": [
+                            "type": "string",
+                            "enum": ChatsCommand.Layout.allCases.map(\.rawValue),
+                            "default": chatsLayoutDefault.rawValue,
+                            "description": "Chat list layout; offscreen parks the list window while reading (default from KMSG_DEFAULT_LAYOUT)",
                         ],
                     ],
                     "additionalProperties": false,
@@ -536,7 +545,7 @@ private final class KmsgMCPServer {
             return errorPayload(
                 code: "INVALID_ARGUMENT",
                 message: "limit must be an integer",
-                hint: "Use integer range 1..100 for limit (1..2000 with since).",
+                hint: "Use integer range 1..100 for limit (1..\(Self.sinceLimitMax) with since).",
                 rawStdout: "",
                 rawStderr: "",
                 latencyMs: 0
@@ -567,7 +576,7 @@ private final class KmsgMCPServer {
             return errorPayload(
                 code: "INVALID_ARGUMENT",
                 message: "timeout_sec must be an integer",
-                hint: "Use integer range 10..600 for timeout_sec.",
+                hint: "Use integer range 10..\(Int(Self.sinceTimeoutMax)) for timeout_sec.",
                 rawStdout: "",
                 rawStderr: "",
                 latencyMs: 0
@@ -577,7 +586,7 @@ private final class KmsgMCPServer {
 
         let boundedLimit: Int
         if sinceMode {
-            boundedLimit = max(1, min(rawLimit == nil ? Self.sinceLimitMax : limit, Self.sinceLimitMax))
+            boundedLimit = max(1, min(rawLimit == nil ? Self.sinceLimitDefault : limit, Self.sinceLimitMax))
         } else {
             boundedLimit = max(1, min(limit, 100))
         }
@@ -731,8 +740,19 @@ private final class KmsgMCPServer {
         let boundedLimit = max(1, min(limit, Self.chatsLimitMax))
         let keepWindow = boolValue(arguments["keep_window"], defaultValue: false)
         let traceAX = boolValue(arguments["trace_ax"], defaultValue: traceDefault)
+        let rawLayout = arguments["layout"] ?? chatsLayoutDefault.rawValue
+        guard let layout = (rawLayout as? String).flatMap(Self.validChatsLayout) else {
+            return errorPayload(
+                code: "INVALID_ARGUMENT",
+                message: "layout must be preserve or offscreen",
+                hint: "Use layout=preserve or layout=offscreen.",
+                rawStdout: "",
+                rawStderr: "",
+                latencyMs: 0
+            )
+        }
 
-        var command = ["chats", "--json", "--limit", String(boundedLimit)]
+        var command = ["chats", "--json", "--limit", String(boundedLimit), "--layout", layout.rawValue]
         if keepWindow { command.append("--keep-window") }
         if traceAX { command.append("--trace-ax") }
 
@@ -1055,6 +1075,10 @@ private final class KmsgMCPServer {
         default:
             return nil
         }
+    }
+
+    private static func validChatsLayout(_ raw: String) -> ChatsCommand.Layout? {
+        ChatsCommand.Layout(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
     private func jsonObject(from string: String) -> JSONDict? {

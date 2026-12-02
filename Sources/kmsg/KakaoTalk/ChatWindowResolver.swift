@@ -99,10 +99,11 @@ private final class OffscreenParking: @unchecked Sendable {
     private var closeOnStop: [UIElement] = []
     private var signalSources: [DispatchSourceSignal] = []
 
-    func park(_ window: UIElement, origin: CGPoint) {
+    func park(_ window: UIElement, origin: CGPoint, target: CGPoint) throws {
         lock.lock()
         defer { lock.unlock() }
         installSignalSources()
+        try window.setPosition(target)
         parked.append((window, origin))
     }
 
@@ -145,7 +146,17 @@ private final class OffscreenParking: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         for entry in parked {
-            try? entry.window.setPosition(entry.origin)
+            try? Self.restoreParkedPosition(entry.window, origin: entry.origin)
+        }
+    }
+
+    static func restoreParkedPosition(_ window: UIElement, origin: CGPoint) throws {
+        do {
+            try window.setPosition(origin)
+        } catch AccessibilityError.axError(.cannotComplete) {
+            // The list scan may have an Accessibility request in flight when SIGTERM arrives.
+            Thread.sleep(forTimeInterval: 0.1)
+            try window.setPosition(origin)
         }
     }
 
@@ -279,7 +290,9 @@ struct ChatWindowResolver {
         runner.log("chat_id: falling back to search for '\(query)'")
         let searchWindow = selectSearchWindow(fallback: usableWindow)
         standardizeReadableWindow(searchWindow, label: "search root window")
-        let chatWindow = try openChatViaSearch(query: query, in: searchWindow, fallbackWindow: usableWindow)
+        let chatWindow = try openChatViaSearch(
+            query: query, in: searchWindow, fallbackWindow: usableWindow, restoreExactPosition: true
+        )
         standardizeReadableWindow(chatWindow, label: "opened chat window")
         return ChatWindowResolution(window: chatWindow, method: .openedViaSearch)
     }
@@ -362,7 +375,7 @@ struct ChatWindowResolver {
             return immediateWindow
         }
 
-        if let usableWindow = kakao.ensureMainWindow(timeout: 0.9, mode: .fast, trace: { message in
+        if let usableWindow = kakao.ensureMainWindow(timeout: 0.9, mode: .fast, activateOnRecovery: !unobtrusive, trace: { message in
             runner.log(message)
         }) {
             return usableWindow
@@ -379,7 +392,7 @@ struct ChatWindowResolver {
         }
 
         runner.log("window: escalating to full recovery (3.0s)")
-        if let usableWindow = kakao.ensureMainWindow(timeout: 3.0, mode: .recovery, trace: { message in
+        if let usableWindow = kakao.ensureMainWindow(timeout: 3.0, mode: .recovery, activateOnRecovery: !unobtrusive, trace: { message in
             runner.log(message)
         }) {
             return usableWindow
@@ -399,17 +412,17 @@ struct ChatWindowResolver {
                 } else {
                     runner.log("window: no visible windows; forcing open /Applications/KakaoTalk.app")
                 }
-                _ = KakaoTalkApp.forceOpen(timeout: 0.8)
+                _ = KakaoTalkApp.forceOpen(timeout: 0.8, activate: !unobtrusive)
             } else {
                 runner.log("window: KakaoTalk not running; launching")
-                _ = KakaoTalkApp.launch(timeout: 0.8)
+                _ = KakaoTalkApp.launch(timeout: 0.8, activate: !unobtrusive)
             }
         } else {
             runner.log("window: quick-open defense skipped (windows already present)")
         }
 
-        kakao.activate()
-        if let usableWindow = kakao.ensureMainWindow(timeout: 0.8, mode: .fast, trace: { message in
+        if !unobtrusive { kakao.activate() }
+        if let usableWindow = kakao.ensureMainWindow(timeout: 0.8, mode: .fast, activateOnRecovery: !unobtrusive, trace: { message in
             runner.log(message)
         }) {
             runner.log("window: quick-open defense succeeded")
@@ -433,14 +446,19 @@ struct ChatWindowResolver {
         return fallback
     }
 
-    private func openChatViaSearch(query: String, in rootWindow: UIElement, fallbackWindow: UIElement) throws -> UIElement {
+    private func openChatViaSearch(
+        query: String,
+        in rootWindow: UIElement,
+        fallbackWindow: UIElement,
+        restoreExactPosition: Bool = false
+    ) throws -> UIElement {
         runner.log("search: locating search field")
 
         // offscreen: the main window leaves the displays for the lookup and returns on every exit.
         // A minimized main window (the Hermes relay minimizes it after every call) comes up
         // while it is searched; it is minimized again off the displays before it moves back.
         let rootWasMinimized: Bool = unobtrusive ? (rootWindow.attributeOptional(kAXMinimizedAttribute) ?? false) : false
-        let rootOrigin = unobtrusive ? moveWindowOffscreen(rootWindow) : nil
+        let rootOrigin = moveWindowOffscreen(rootWindow, restoreExactPosition: restoreExactPosition)
         defer {
             if let rootOrigin {
                 if rootWasMinimized {
@@ -572,6 +590,16 @@ struct ChatWindowResolver {
     ) -> UIElement? {
         runner.log("chat_id: scanning chat list rows")
         standardizeReadableWindow(chatListWindow, label: "chat list window")
+        let wasMinimized: Bool = unobtrusive && (chatListWindow.attributeOptional(kAXMinimizedAttribute) ?? false)
+        let listOrigin = moveWindowOffscreen(chatListWindow, restoreExactPosition: true)
+        defer {
+            if let listOrigin {
+                if wasMinimized {
+                    try? chatListWindow.setAttribute(kAXMinimizedAttribute, value: true as CFBoolean)
+                }
+                restoreWindowPosition(chatListWindow, to: listOrigin)
+            }
+        }
         let scanner = ChatListScanner()
         let registry = ChatIdentityRegistryStore.shared
         // Only rows carrying this chat's name can be it; reading every row's preview first
@@ -600,8 +628,11 @@ struct ChatWindowResolver {
 
         let row = snapshots[matchIndex].element
         runner.log("chat_id: matched row title='\(snapshots[matchIndex].discovery.title)'")
-        kakao.activate()
-        _ = tryRaiseWindow(chatListWindow)
+        if unobtrusive {
+            guard listOrigin != nil, takeKeysWithoutActivation(chatListWindow) else { return nil }
+        } else {
+            bringForward(chatListWindow)
+        }
 
         if triggerChatListRowOpen(row) {
             if let window = waitForOpenedChatWindow(query: query, fallbackWindow: fallbackWindow) {
@@ -614,6 +645,8 @@ struct ChatWindowResolver {
     }
 
     private func triggerChatListRowOpen(_ row: UIElement) -> Bool {
+        guard !unobtrusive || runner.postsKeysToTargetOnly else { return false }
+
         if tryActivateSearchResult(row, label: "chat list row") {
             return true
         }
@@ -777,7 +810,7 @@ struct ChatWindowResolver {
     /// and keeps a small piece visible (about 40x32 at that corner, against a 40pt-wide
     /// full-height strip when moved sideways); that is accepted. Returns the original
     /// origin when the window was moved, for `restoreWindowPosition`.
-    func moveWindowOffscreen(_ window: UIElement) -> CGPoint? {
+    func moveWindowOffscreen(_ window: UIElement, restoreExactPosition: Bool = false) -> CGPoint? {
         guard layoutMode == .offscreen, interactionMode == .allowUIAutomation else {
             return nil
         }
@@ -799,17 +832,15 @@ struct ChatWindowResolver {
         // such a window goes back to the main display instead of to the corner again.
         var origin = frame.origin
         let visibleArea = displays.map { $0.intersection(frame) }.filter { !$0.isNull }.reduce(0) { $0 + $1.width * $1.height }
-        if frame.width > 0, frame.height > 0, visibleArea < frame.width * frame.height * 0.25 {
+        if !restoreExactPosition, frame.width > 0, frame.height > 0, visibleArea < frame.width * frame.height * 0.25 {
             origin = CGPoint(x: first.minX + 80, y: first.minY + 80)
             runner.log("offscreen: window was already off the displays; it will return to \(Int(origin.x)),\(Int(origin.y))")
         }
         let rightmost = displays.max { $0.maxX < $1.maxX } ?? first
         let target = CGPoint(x: rightmost.maxX + 500, y: rightmost.maxY + 500)
-        OffscreenParking.shared.park(window, origin: origin)
         do {
-            try window.setPosition(target)
+            try OffscreenParking.shared.park(window, origin: origin, target: target)
         } catch {
-            OffscreenParking.shared.unpark(window)
             runner.log("offscreen: move failed (\(error))")
             return nil
         }
@@ -829,9 +860,9 @@ struct ChatWindowResolver {
     }
 
     func restoreWindowPosition(_ window: UIElement, to origin: CGPoint) {
-        OffscreenParking.shared.unpark(window)
         do {
-            try window.setPosition(origin)
+            try OffscreenParking.restoreParkedPosition(window, origin: origin)
+            OffscreenParking.shared.unpark(window)
             runner.log("offscreen: restored window to \(Int(origin.x)),\(Int(origin.y))")
         } catch {
             runner.log("offscreen: restore failed (\(error))")

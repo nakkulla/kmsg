@@ -12,9 +12,9 @@ public final class KakaoTalkApp: Sendable {
 
     private let app: UIElement
 
-    public init(autoLaunch: Bool = true) throws {
+    public init(autoLaunch: Bool = true, activateOnLaunch: Bool = true) throws {
         if Self.runningApplication == nil && autoLaunch {
-            guard Self.launch() != nil else {
+            guard Self.launch(activate: activateOnLaunch) != nil else {
                 throw KakaoTalkError.launchFailed
             }
         }
@@ -39,10 +39,9 @@ public final class KakaoTalkApp: Sendable {
     }
 
     /// Launch KakaoTalk application
-    /// - Parameter timeout: Maximum time to wait for app to launch (default: 5 seconds)
     /// - Returns: The running application if launched successfully
     @discardableResult
-    public static func launch(timeout: TimeInterval = 5.0) -> NSRunningApplication? {
+    public static func launch(timeout: TimeInterval = 5.0, activate: Bool = true) -> NSRunningApplication? {
         if let app = runningApplication {
             return app
         }
@@ -52,6 +51,8 @@ public final class KakaoTalkApp: Sendable {
         }
 
         let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = activate
+        configuration.hides = !activate
         let semaphore = DispatchSemaphore(value: 0)
 
         NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, _ in
@@ -59,15 +60,36 @@ public final class KakaoTalkApp: Sendable {
         }
 
         _ = semaphore.wait(timeout: .now() + timeout)
-        if let app = waitForRunningApplication(timeout: timeout) {
-            return app
+        let app = waitForRunningApplication(timeout: timeout)
+            ?? launchViaOpenCommand(timeout: timeout, activate: activate, hide: !activate)
+        if !activate, let app {
+            finishBackgroundLaunch(app, timeout: timeout)
         }
+        return app
+    }
 
-        return launchViaOpenCommand(timeout: timeout)
+    private static func finishBackgroundLaunch(_ app: NSRunningApplication, timeout: TimeInterval) {
+        let element = UIElement.application(pid: app.processIdentifier)
+        let deadline = Date().addingTimeInterval(timeout)
+        // KakaoTalk can activate itself while creating its first window. AppKit refreshes
+        // the running application's status as the main run loop advances.
+        while !app.isTerminated, Date() < deadline, !app.isFinishedLaunching || element.windows.isEmpty {
+            RunLoop.current.run(until: min(Date().addingTimeInterval(0.1), deadline))
+        }
+        if app.isHidden {
+            app.unhide()
+            while !app.isTerminated, Date() < deadline, app.isHidden {
+                RunLoop.current.run(until: min(Date().addingTimeInterval(0.1), deadline))
+            }
+        }
     }
 
     @discardableResult
-    private static func launchViaOpenCommand(timeout: TimeInterval) -> NSRunningApplication? {
+    private static func launchViaOpenCommand(
+        timeout: TimeInterval,
+        activate: Bool = true,
+        hide: Bool = false
+    ) -> NSRunningApplication? {
         let appPath = "/Applications/KakaoTalk.app"
         guard FileManager.default.fileExists(atPath: appPath) else {
             return runningApplication
@@ -75,7 +97,7 @@ public final class KakaoTalkApp: Sendable {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = [appPath]
+        process.arguments = (activate ? [] : ["-g"]) + (hide ? ["-j"] : []) + [appPath]
         do {
             try process.run()
             process.waitUntilExit()
@@ -89,8 +111,8 @@ public final class KakaoTalkApp: Sendable {
     /// Force-open KakaoTalk app bundle path via `open /Applications/KakaoTalk.app`.
     /// Useful when app is running but no usable window is exposed yet.
     @discardableResult
-    public static func forceOpen(timeout: TimeInterval = 1.0) -> NSRunningApplication? {
-        launchViaOpenCommand(timeout: timeout)
+    public static func forceOpen(timeout: TimeInterval = 1.0, activate: Bool = true) -> NSRunningApplication? {
+        launchViaOpenCommand(timeout: timeout, activate: activate)
     }
 
     private static func waitForRunningApplication(timeout: TimeInterval) -> NSRunningApplication? {
@@ -161,8 +183,13 @@ public final class KakaoTalkApp: Sendable {
     public func ensureMainWindow(
         timeout: TimeInterval = 5.0,
         mode: WindowRecoveryMode = .recovery,
+        activateOnRecovery: Bool = true,
         trace: ((String) -> Void)? = nil
     ) -> UIElement? {
+        if !activateOnRecovery {
+            return ensureWindowReopened(timeout: timeout, activate: false, trace: trace)
+        }
+
         func remainingTime(until deadline: Date) -> TimeInterval {
             max(0, deadline.timeIntervalSinceNow)
         }
@@ -218,13 +245,17 @@ public final class KakaoTalkApp: Sendable {
     /// `open`) does. No-op when a usable window already exists.
     /// - Returns: A usable window once available, otherwise nil.
     @discardableResult
-    public func ensureWindowReopened(timeout: TimeInterval = 3.0, trace: ((String) -> Void)? = nil) -> UIElement? {
+    public func ensureWindowReopened(
+        timeout: TimeInterval = 3.0,
+        activate: Bool = true,
+        trace: ((String) -> Void)? = nil
+    ) -> UIElement? {
         if let window = currentUsableWindow() {
             return window
         }
 
         trace?("No open window; issuing reopen via open command")
-        _ = Self.forceOpen()
+        _ = Self.forceOpen(activate: activate)
         return waitForUsableWindow(timeout: timeout, trace: trace)
     }
 

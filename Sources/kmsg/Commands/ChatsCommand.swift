@@ -2,6 +2,11 @@ import ArgumentParser
 import Foundation
 
 struct ChatsCommand: ParsableCommand {
+    enum Layout: String, CaseIterable, ExpressibleByArgument {
+        case preserve
+        case offscreen
+    }
+
     private struct ChatsJSONResponse: Encodable {
         let count: Int
         let chats: [ChatListEntry]
@@ -27,6 +32,9 @@ struct ChatsCommand: ParsableCommand {
     @Flag(name: [.short, .long], help: "Keep auto-opened chat window after chats")
     var keepWindow: Bool = false
 
+    @Option(name: .long, help: "Chat list window layout: preserve or offscreen")
+    var layout: Layout = .preserve
+
     func run() throws {
         guard AccessibilityPermission.ensureGranted() else {
             AccessibilityPermission.printInstructions()
@@ -34,8 +42,15 @@ struct ChatsCommand: ParsableCommand {
         }
 
         let runner = AXActionRunner(traceEnabled: traceAX)
-        let kakao = try AuthBootstrap.requireAuthenticated(traceAX: traceAX)
-        let chatWindowResolver = ChatWindowResolver(kakao: kakao, runner: runner)
+        let offscreen = layout == .offscreen
+        let frontmostKeeper = KakaoTalkApp.FrontmostAppKeeper(enabled: offscreen)
+        let kakao = try AuthBootstrap.requireAuthenticated(traceAX: traceAX, activateOnLaunch: !offscreen)
+        defer {
+            if frontmostKeeper.handFrontBack(from: kakao) {
+                runner.log("offscreen: front handed back to the previous app")
+            }
+        }
+        let chatWindowResolver = ChatWindowResolver(kakao: kakao, runner: runner, layoutMode: offscreen ? .offscreen : .preserve)
         let windowsBefore = kakao.windows
 
         // Prefer the chat list window ("카카오톡") over any conversation window
@@ -45,7 +60,7 @@ struct ChatsCommand: ParsableCommand {
             mainWindow = chatListWindow
             autoOpenedWindow = false
             runner.log("chats: using chatListWindow title='\(chatListWindow.title ?? "")'")
-        } else if let fallback = kakao.ensureMainWindow(timeout: 5.0, trace: { message in
+        } else if let fallback = kakao.ensureMainWindow(timeout: 5.0, activateOnRecovery: !offscreen, trace: { message in
             runner.log(message)
         }) {
             mainWindow = fallback
@@ -58,7 +73,14 @@ struct ChatsCommand: ParsableCommand {
             throw ExitCode.failure
         }
 
+        if offscreen && autoOpenedWindow && !keepWindow {
+            chatWindowResolver.closeWindowOnStopSignal(mainWindow)
+        }
+        let originalPosition = chatWindowResolver.moveWindowOffscreen(mainWindow, restoreExactPosition: true)
         defer {
+            if let originalPosition {
+                chatWindowResolver.restoreWindowPosition(mainWindow, to: originalPosition)
+            }
             if autoOpenedWindow && keepWindow {
                 runner.log("chats: keep-window enabled; auto-opened window will be kept")
             } else if autoOpenedWindow {

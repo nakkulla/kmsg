@@ -116,6 +116,13 @@ Notes:
 
 ## Tool Contracts
 
+## `kmsg_chats`
+
+Set `layout` to `offscreen` to move the chat list window off screen while reading
+and return it to its original position afterward. If omitted, `layout` uses
+`KMSG_DEFAULT_LAYOUT` when set to `offscreen` or `preserve`, with `preserve` as
+the fallback.
+
 ## `kmsg_read`
 
 Input:
@@ -129,6 +136,9 @@ Input:
   "trace_ax": false
 }
 ```
+
+With `since`, `limit` accepts up to 20,000 messages and defaults to 2,000.
+`timeout_sec` accepts 10–3,600 seconds and defaults to 180.
 
 Success shape:
 

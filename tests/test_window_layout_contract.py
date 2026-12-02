@@ -5,6 +5,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCES = REPO_ROOT / "Sources" / "kmsg"
 CHAT_WINDOW_RESOLVER = SOURCES / "KakaoTalk" / "ChatWindowResolver.swift"
+CHATS_COMMAND = SOURCES / "Commands" / "ChatsCommand.swift"
 READ_COMMAND = SOURCES / "Commands" / "ReadCommand.swift"
 CACHE_COMMAND = SOURCES / "Commands" / "CacheCommand.swift"
 MCP_SERVER_COMMAND = SOURCES / "Commands" / "MCPServerCommand.swift"
@@ -28,7 +29,7 @@ class OffscreenLayoutContractTests(unittest.TestCase):
     def test_offscreen_moves_past_bottom_right_corner_outside_background_safe(self) -> None:
         source = CHAT_WINDOW_RESOLVER.read_text(encoding="utf-8")
 
-        self.assertIn("func moveWindowOffscreen(_ window: UIElement) -> CGPoint?", source)
+        self.assertIn("func moveWindowOffscreen(_ window: UIElement, restoreExactPosition: Bool = false) -> CGPoint?", source)
         self.assertIn("guard layoutMode == .offscreen, interactionMode == .allowUIAutomation else {", source)
         self.assertIn("let rightmost = displays.max { $0.maxX < $1.maxX } ?? first", source)
         self.assertIn("CGPoint(x: rightmost.maxX + 500, y: rightmost.maxY + 500)", source)
@@ -39,7 +40,7 @@ class OffscreenLayoutContractTests(unittest.TestCase):
         start = source.index("private func openChatViaSearch(")
         body = source[start:source.index("private func dismissSearchAfterFailure(", start)]
 
-        self.assertIn("let rootOrigin = unobtrusive ? moveWindowOffscreen(rootWindow) : nil", body)
+        self.assertIn("let rootOrigin = moveWindowOffscreen(rootWindow, restoreExactPosition: restoreExactPosition)", body)
         self.assertLess(body.index("defer {"), body.index("guard let searchField"))
         self.assertIn("restoreWindowPosition(rootWindow, to: rootOrigin)", body)
         self.assertLess(
@@ -90,13 +91,55 @@ class OffscreenLayoutContractTests(unittest.TestCase):
         parking = source[source.index("private final class OffscreenParking"):source.index("struct ChatWindowResolver {")]
         self.assertIn("for stopSignal in [SIGTERM, SIGINT] {", parking)
         self.assertLess(parking.index("restoreAll()"), parking.index("exit(128 + stopSignal)"))
+        park = parking[parking.index("func park("):parking.index("func unpark(")]
+        self.assertLess(park.index("lock.lock()"), park.index("try window.setPosition(target)"))
+        self.assertLess(park.index("installSignalSources()"), park.index("try window.setPosition(target)"))
+        self.assertLess(park.index("try window.setPosition(target)"), park.index("parked.append((window, origin))"))
 
         move = source[source.index("func moveWindowOffscreen("):source.index("func restoreWindowPosition(")]
         self.assertIn("visibleArea < frame.width * frame.height * 0.25", move)
         self.assertIn("origin = CGPoint(x: first.minX + 80, y: first.minY + 80)", move)
-        self.assertLess(move.index("OffscreenParking.shared.park(window, origin: origin)"), move.index("try window.setPosition(target)"))
+        self.assertIn("try OffscreenParking.shared.park(window, origin: origin, target: target)", move)
         restore = source[source.index("func restoreWindowPosition("):]
-        self.assertIn("OffscreenParking.shared.unpark(window)", restore)
+        self.assertLess(restore.index("try OffscreenParking.restoreParkedPosition(window, origin: origin)"), restore.index("OffscreenParking.shared.unpark(window)"))
+
+    def test_chats_offscreen_parks_and_restores_the_list_without_activation(self) -> None:
+        source = CHATS_COMMAND.read_text(encoding="utf-8")
+
+        self.assertIn("var layout: Layout = .preserve", source)
+        self.assertIn("activateOnLaunch: !offscreen", source)
+        self.assertIn("activateOnRecovery: !offscreen", source)
+        self.assertIn("frontmostKeeper.handFrontBack(from: kakao)", source)
+        self.assertLess(source.index("moveWindowOffscreen(mainWindow, restoreExactPosition: true)"), source.index("scanner.scan("))
+        self.assertLess(source.index("restoreWindowPosition(mainWindow, to: originalPosition)"), source.index("scanner.scan("))
+
+    def test_offscreen_chat_list_row_takes_keys_without_activating_the_app(self) -> None:
+        source = CHAT_WINDOW_RESOLVER.read_text(encoding="utf-8")
+        body = source[source.index("private func openChatListRow("):source.index("private func standardizeReadableWindow(")]
+
+        self.assertLess(body.index("moveWindowOffscreen(chatListWindow, restoreExactPosition: true)"), body.index("takeKeysWithoutActivation(chatListWindow)"))
+        self.assertLess(body.index("takeKeysWithoutActivation(chatListWindow)"), body.index("triggerChatListRowOpen(row)"))
+        self.assertIn("else {\n            bringForward(chatListWindow)", body)
+        self.assertNotIn("kakao.activate()", body)
+        self.assertLess(body.index("guard !unobtrusive || runner.postsKeysToTargetOnly"), body.index("runner.pressEnterKey()"))
+
+    def test_offscreen_launch_and_recovery_use_non_activating_open(self) -> None:
+        app = KAKAO_TALK_APP.read_text(encoding="utf-8")
+        self.assertIn("configuration.activates = activate", app)
+        self.assertIn("configuration.hides = !activate", app)
+        self.assertIn('process.arguments = (activate ? [] : ["-g"]) + (hide ? ["-j"] : []) + [appPath]', app)
+        self.assertIn("finishBackgroundLaunch(app, timeout: timeout)", app)
+        startup = app[app.index("private static func finishBackgroundLaunch("):app.index("private static func launchViaOpenCommand(")]
+        self.assertLess(startup.index("!app.isFinishedLaunching || element.windows.isEmpty"), startup.index("app.unhide()"))
+        self.assertLess(startup.index("app.unhide()"), startup.index("Date() < deadline, app.isHidden"))
+        self.assertIn("ensureWindowReopened(timeout: timeout, activate: false, trace: trace)", app)
+
+        resolver = CHAT_WINDOW_RESOLVER.read_text(encoding="utf-8")
+        recovery = resolver[resolver.index("private func requireUsableWindow("):resolver.index("private func selectSearchWindow(")]
+        self.assertEqual(recovery.count("activateOnRecovery: !unobtrusive"), 3)
+        self.assertIn("if !unobtrusive { kakao.activate() }", recovery)
+        read = READ_COMMAND.read_text(encoding="utf-8")
+        self.assertIn("requireAuthenticated(traceAX: traceAX, activateOnLaunch: layout != .offscreen)", read)
 
     def test_offscreen_target_window_takes_keys_without_activation(self) -> None:
         source = CHAT_WINDOW_RESOLVER.read_text(encoding="utf-8")
@@ -106,7 +149,7 @@ class OffscreenLayoutContractTests(unittest.TestCase):
         self.assertLess(take.index("if holdsFocus() {"), take.index("tryRaiseWindow(window)"))
 
         search = source[source.index("private func openChatViaSearch("):source.index("private func dismissSearchAfterFailure(")]
-        self.assertLess(search.index("moveWindowOffscreen(rootWindow)"), search.index("guard takeKeysWithoutActivation(rootWindow) else {"))
+        self.assertLess(search.index("moveWindowOffscreen(rootWindow,"), search.index("guard takeKeysWithoutActivation(rootWindow) else {"))
 
         read = READ_COMMAND.read_text(encoding="utf-8")
         self.assertLess(

@@ -266,9 +266,10 @@ class MCPReadSinceContractTests(unittest.TestCase):
 
         self.assertIn('"since": [', source)
         self.assertIn('"timeout_sec": [', source)
-        self.assertIn('"maximum": 2000', source)
-        self.assertIn('"maximum": 600', source)
-        self.assertIn("Without since: 1..100, default 20. With since: safety cap 1..2000, default 2000.", source)
+        self.assertIn('"maximum": Self.sinceLimitMax', source)
+        self.assertIn('"maximum": Int(Self.sinceTimeoutMax)', source)
+        self.assertIn('"default": Int(Self.sinceTimeoutDefault)', source)
+        self.assertIn('Without since: 1..100, default 20. With since: safety cap 1..\\(Self.sinceLimitMax), default \\(Self.sinceLimitDefault).', source)
 
     def test_mcp_read_keeps_legacy_limits_without_since(self) -> None:
         source = MCP_SERVER_COMMAND.read_text(encoding="utf-8")
@@ -280,9 +281,12 @@ class MCPReadSinceContractTests(unittest.TestCase):
     def test_mcp_read_since_mode_limits_and_meta(self) -> None:
         source = MCP_SERVER_COMMAND.read_text(encoding="utf-8")
 
-        self.assertIn("private static let sinceLimitMax = 2_000", source)
+        self.assertIn("private static let sinceLimitDefault = 2_000", source)
+        self.assertIn("private static let sinceLimitMax = 20_000", source)
         self.assertIn("private static let sinceTimeoutDefault = 180.0", source)
-        self.assertIn("private static let sinceTimeoutMax = 600.0", source)
+        self.assertIn("private static let sinceTimeoutMax = 3_600.0", source)
+        self.assertIn("min(rawLimit == nil ? Self.sinceLimitDefault : limit, Self.sinceLimitMax)", source)
+        self.assertIn("min(sinceTimeoutSec, Self.sinceTimeoutMax)", source)
         self.assertIn('command.append(contentsOf: ["--since", since, "--timeout-sec", String(Int(childBudget))])', source)
         for key in ('meta["since"]', 'meta["oldest_reached"]', 'meta["truncated"]', 'meta["pages_loaded"]', 'meta["stop_reason"]'):
             self.assertIn(key, source)
